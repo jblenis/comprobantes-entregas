@@ -1,5 +1,21 @@
 import html2canvas from 'html2canvas';
 
+export const ESTADO_PAGADO_ENTREGAR = 'Pagado (A entregar)';
+export const ESTADO_ENTREGADO = 'Entregado';
+export const ORDER_STATUS_LIST = [ESTADO_PAGADO_ENTREGAR, ESTADO_ENTREGADO];
+
+/**
+ * Normaliza cualquier estado (incluidos registros viejos como "Pendiente" o "En camino")
+ * a uno de los 2 estados válidos: "Pagado (A entregar)" o "Entregado".
+ */
+export function normalizeOrderStatus(rawStatus) {
+  const val = String(rawStatus ?? '').trim().toLowerCase();
+  if (val === 'entregado') {
+    return ESTADO_ENTREGADO;
+  }
+  return ESTADO_PAGADO_ENTREGAR;
+}
+
 /**
  * Formatea un monto entero en Pesos Argentinos (ARS), ej: $121.900
  */

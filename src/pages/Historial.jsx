@@ -18,18 +18,23 @@ import {
 import ComprobantePreview from '../components/ComprobantePreview';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { exportReceiptPNG, formatARS, formatISOToDMY } from '../utils/formatters';
+import {
+  ESTADO_ENTREGADO,
+  ESTADO_PAGADO_ENTREGAR,
+  exportReceiptPNG,
+  formatARS,
+  formatISOToDMY,
+  normalizeOrderStatus,
+} from '../utils/formatters';
 import { prepareImportBatch } from '../utils/importOrders';
 
-const STATUS_FILTERS = ['Todos', 'Entregado', 'Pendiente', 'En camino'];
+const STATUS_FILTERS = ['Todos', ESTADO_PAGADO_ENTREGAR, ESTADO_ENTREGADO];
 const PAYMENT_FILTERS = ['Todos', 'Efectivo', 'Transferencia', 'SiPago'];
 
-function getStatusPillClass(estado) {
-  if (estado === 'Pendiente') {
-    return 'bg-amber-100 text-amber-800 border border-amber-300';
-  }
-  if (estado === 'En camino') {
-    return 'bg-blue-100 text-blue-800 border border-blue-300';
+function getStatusPillClass(rawEstado) {
+  const estado = normalizeOrderStatus(rawEstado);
+  if (estado === ESTADO_PAGADO_ENTREGAR) {
+    return 'bg-sky-100 text-sky-800 border border-sky-300';
   }
   return 'bg-emerald-100 text-emerald-800 border border-emerald-300';
 }
@@ -50,7 +55,7 @@ function toPreviewOrder(row) {
     total: row.total,
     medioPago: row.medio_pago,
     metodoEntrega: row.metodo_entrega,
-    estado: row.estado,
+    estado: normalizeOrderStatus(row.estado),
     fecha: row.fecha,
     observaciones: String(row.observaciones ?? ''),
   };
@@ -77,6 +82,7 @@ export default function Historial() {
   const [exportingPng, setExportingPng] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [markingId, setMarkingId] = useState(null);
 
   // Importador JSON
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -139,7 +145,8 @@ export default function Historial() {
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((order) => {
-      if (statusFilter !== 'Todos' && order.estado !== statusFilter) return false;
+      const normalizedStatus = normalizeOrderStatus(order.estado);
+      if (statusFilter !== 'Todos' && normalizedStatus !== statusFilter) return false;
       if (paymentFilter !== 'Todos' && order.medio_pago !== paymentFilter) return false;
       if (!q) return true;
 
@@ -165,6 +172,30 @@ export default function Historial() {
       setErrorMsg('No se pudo eliminar el pedido. Verificá tu conexión.');
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleMarkDelivered(order) {
+    if (!supabase || !order?.id) return;
+    setMarkingId(order.id);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const { error } = await supabase
+        .from('pedidos')
+        .update({ estado: ESTADO_ENTREGADO })
+        .eq('id', order.id);
+      if (error) throw error;
+
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, estado: ESTADO_ENTREGADO } : o))
+      );
+      setSuccessMsg(`¡Pedido ${order.codigo} marcado como Entregado!`);
+    } catch (err) {
+      console.error('Error al marcar como entregado:', err);
+      setErrorMsg('No se pudo actualizar el estado del pedido. Intentá nuevamente.');
+    } finally {
+      setMarkingId(null);
     }
   }
 
@@ -517,6 +548,8 @@ export default function Historial() {
                   {filteredOrders.map((order) => {
                     const obsText = String(order.observaciones ?? '').trim();
                     const discountPct = Number(order.descuento_porcentaje) || 0;
+                    const normalizedStatus = normalizeOrderStatus(order.estado);
+                    const canMarkDelivered = normalizedStatus === ESTADO_PAGADO_ENTREGAR;
                     return (
                       <tr key={order.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3.5 px-4 align-top font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
@@ -548,11 +581,11 @@ export default function Historial() {
                         </td>
                         <td className="py-3.5 px-4 align-top whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold uppercase ${getStatusPillClass(
-                              order.estado
+                            className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold ${getStatusPillClass(
+                              normalizedStatus
                             )}`}
                           >
-                            {order.estado}
+                            {normalizedStatus}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 align-top text-slate-700 tabular-nums whitespace-nowrap">
@@ -560,6 +593,19 @@ export default function Historial() {
                         </td>
                         <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {canMarkDelivered && (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkDelivered(order)}
+                                disabled={markingId === order.id}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-60"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {markingId === order.id ? 'Guardando...' : 'Marcar entregado'}
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setPreviewOrder(order)}
@@ -599,6 +645,8 @@ export default function Historial() {
               {filteredOrders.map((order) => {
                 const obsText = String(order.observaciones ?? '').trim();
                 const discountPct = Number(order.descuento_porcentaje) || 0;
+                const normalizedStatus = normalizeOrderStatus(order.estado);
+                const canMarkDelivered = normalizedStatus === ESTADO_PAGADO_ENTREGAR;
                 return (
                   <div
                     key={order.id}
@@ -619,11 +667,11 @@ export default function Historial() {
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold uppercase ${getStatusPillClass(
-                          order.estado
+                        className={`shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold ${getStatusPillClass(
+                          normalizedStatus
                         )}`}
                       >
-                        {order.estado}
+                        {normalizedStatus}
                       </span>
                     </div>
 
@@ -655,6 +703,19 @@ export default function Historial() {
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 pt-1">
+                      {canMarkDelivered && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkDelivered(order)}
+                          disabled={markingId === order.id}
+                          className="col-span-3 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>
+                            {markingId === order.id ? 'Guardando...' : 'Marcar entregado'}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setPreviewOrder(order)}

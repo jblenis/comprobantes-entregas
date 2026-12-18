@@ -44,16 +44,10 @@
   border: 1.5px solid #4ade80;
 }
 
-.rc-badge-en-camino {
+.rc-badge-pagado {
   background-color: #dbeafe;
   color: #1d4ed8;
   border: 1.5px solid #60a5fa;
-}
-
-.rc-badge-pendiente {
-  background-color: #fef3c7;
-  color: #b45309;
-  border: 1.5px solid #fbbf24;
 }
 
 /* Reglas de impresión / Guardar PDF: oculta navegación, formularios y modales auxiliares */

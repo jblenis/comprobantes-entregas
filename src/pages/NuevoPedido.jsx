@@ -15,11 +15,14 @@ import ComprobantePreview from '../components/ComprobantePreview';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import {
+  ESTADO_ENTREGADO,
+  ESTADO_PAGADO_ENTREGAR,
   computeOrderTotals,
   exportReceiptPNG,
   formatARS,
   formatISOToDMY,
   getTodayISO,
+  normalizeOrderStatus,
   parseARSInput,
   sanitizeText,
   suggestNextCodigo,
@@ -28,9 +31,16 @@ import {
 const DELIVERY_PRESETS = ['Retiro en taller', 'Punto de encuentro', 'Envío a domicilio'];
 const PAYMENT_METHODS = ['Efectivo', 'Transferencia', 'SiPago'];
 const ORDER_STATUSES = [
-  { value: 'Entregado', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
-  { value: 'En camino', activeCls: 'bg-blue-600 text-white border-blue-600' },
-  { value: 'Pendiente', activeCls: 'bg-amber-500 text-white border-amber-500' },
+  {
+    value: ESTADO_PAGADO_ENTREGAR,
+    hint: 'Cobrado, pendiente de retiro o entrega',
+    activeCls: 'bg-sky-600 text-white border-sky-600',
+  },
+  {
+    value: ESTADO_ENTREGADO,
+    hint: 'Cobrado y entregado al cliente',
+    activeCls: 'bg-emerald-600 text-white border-emerald-600',
+  },
 ];
 const DISCOUNT_OPTIONS = [
   { value: 0, label: 'Sin descuento (0%)' },
@@ -60,7 +70,7 @@ export default function NuevoPedido() {
   const [descuentoPorcentaje, setDescuentoPorcentaje] = useState(0);
   const [medioPago, setMedioPago] = useState('Efectivo');
   const [metodoEntrega, setMetodoEntrega] = useState('Retiro en taller');
-  const [estado, setEstado] = useState('Entregado');
+  const [estado, setEstado] = useState(ESTADO_ENTREGADO);
   const [fecha, setFecha] = useState(getTodayISO());
   const [observaciones, setObservaciones] = useState('');
 
@@ -133,7 +143,7 @@ export default function NuevoPedido() {
     setDescuentoPorcentaje(Number(editOrder.descuento_porcentaje) || 0);
     setMedioPago(editOrder.medio_pago || 'Efectivo');
     setMetodoEntrega(editOrder.metodo_entrega || 'Retiro en taller');
-    setEstado(editOrder.estado || 'Entregado');
+    setEstado(normalizeOrderStatus(editOrder.estado));
     setFecha(editOrder.fecha || getTodayISO());
     setObservaciones(String(editOrder.observaciones ?? ''));
     setItems(
@@ -259,7 +269,7 @@ export default function NuevoPedido() {
     setDescuentoPorcentaje(0);
     setMedioPago('Efectivo');
     setMetodoEntrega('Retiro en taller');
-    setEstado('Entregado');
+    setEstado(ESTADO_ENTREGADO);
     setFecha(getTodayISO());
     setObservaciones('');
     setErrorMsg('');
@@ -311,7 +321,7 @@ export default function NuevoPedido() {
         total: totals.total,
         medio_pago: medioPago,
         metodo_entrega: cleanEntrega,
-        estado,
+        estado: normalizeOrderStatus(estado),
         fecha: fecha || getTodayISO(),
         observaciones: cleanObs,
       };
@@ -951,7 +961,7 @@ export default function NuevoPedido() {
               <span className="block text-sm font-semibold text-slate-800 mb-2">
                 Estado del pedido
               </span>
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {ORDER_STATUSES.map((st) => {
                   const active = estado === st.value;
                   return (
@@ -959,13 +969,20 @@ export default function NuevoPedido() {
                       key={st.value}
                       type="button"
                       onClick={() => setEstado(st.value)}
-                      className={`py-3 px-3 rounded-xl border text-sm sm:text-base font-bold transition-all ${
+                      className={`py-3 px-4 rounded-xl border text-left transition-all ${
                         active
                           ? `${st.activeCls} shadow-sm`
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      {st.value}
+                      <div className="text-sm sm:text-base font-bold">{st.value}</div>
+                      <div
+                        className={`text-xs mt-0.5 ${
+                          active ? 'text-white/90' : 'text-slate-500'
+                        }`}
+                      >
+                        {st.hint}
+                      </div>
                     </button>
                   );
                 })}

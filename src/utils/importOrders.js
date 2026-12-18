@@ -1,7 +1,6 @@
-import { getTodayISO, parseARSInput, sanitizeText } from './formatters.js';
+import { getTodayISO, normalizeOrderStatus, parseARSInput, sanitizeText } from './formatters.js';
 
 const VALID_PAYMENTS = ['Efectivo', 'Transferencia', 'SiPago'];
-const VALID_STATUSES = ['Pendiente', 'En camino', 'Entregado'];
 
 /**
  * Normaliza fechas YYYY-MM-DD o DD/MM/AAAA a formato ISO YYYY-MM-DD.
@@ -26,9 +25,10 @@ function normalizePaymentMethod(raw) {
 }
 
 function normalizeStatus(raw) {
-  const val = String(raw ?? '').trim().toLowerCase();
-  const found = VALID_STATUSES.find((st) => st.toLowerCase() === val);
-  return found || 'Entregado';
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 'Entregado';
+  }
+  return normalizeOrderStatus(raw);
 }
 
 /**

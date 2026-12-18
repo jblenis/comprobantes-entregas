@@ -29,7 +29,7 @@ create table if not exists public.pedidos (
   total integer not null default 0 check (total >= 0),
   medio_pago text not null check (medio_pago in ('Efectivo', 'Transferencia', 'SiPago')),
   metodo_entrega text not null check (char_length(trim(metodo_entrega)) > 0),
-  estado text not null default 'Entregado' check (estado in ('Pendiente', 'En camino', 'Entregado')),
+  estado text not null default 'Entregado' constraint pedidos_estado_check check (estado in ('Pagado (A entregar)', 'Entregado')),
   fecha date not null default current_date,
   observaciones text not null default '',
   created_by uuid references auth.users(id) on delete set null default auth.uid(),
@@ -73,8 +73,26 @@ create trigger trg_pedidos_updated_at
   execute function public.handle_updated_at();
 
 -- ----------------------------------------------------------------------------
--- 2. ROW LEVEL SECURITY (RLS) - SOLO USUARIOS AUTENTICADOS
+-- 2. PERMISOS DE TABLA (GRANTS) + ROW LEVEL SECURITY (RLS)
 -- ----------------------------------------------------------------------------
+-- En PostgreSQL los permisos GRANT se evalúan antes que las políticas RLS.
+-- Sin estos GRANT explícitos, el rol authenticated recibe "permission denied for table ...".
+
+grant usage on schema public to authenticated;
+grant all on schema public to postgres, service_role;
+
+revoke all on table public.productos from anon, public;
+revoke all on table public.pedidos from anon, public;
+revoke all on table public.pedido_items from anon, public;
+
+grant select, insert, update, delete on table public.productos to authenticated;
+grant select, insert, update, delete on table public.pedidos to authenticated;
+grant select, insert, update, delete on table public.pedido_items to authenticated;
+
+grant all on table public.productos, public.pedidos, public.pedido_items to postgres, service_role;
+grant usage, select on all sequences in schema public to authenticated;
+grant all on all sequences in schema public to postgres, service_role;
+grant execute on function public.handle_updated_at() to authenticated, service_role;
 
 alter table public.productos enable row level security;
 alter table public.pedidos enable row level security;

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -12,7 +13,14 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { formatARS, formatISOToDMY, getTodayISO } from '../utils/formatters';
+import {
+  ESTADO_ENTREGADO,
+  ESTADO_PAGADO_ENTREGAR,
+  formatARS,
+  formatISOToDMY,
+  getTodayISO,
+  normalizeOrderStatus,
+} from '../utils/formatters';
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 const MONTH_NAMES = [
@@ -54,12 +62,10 @@ function buildCalendarDays(year, monthIndex) {
   return cells;
 }
 
-function getStatusPillClass(estado) {
-  if (estado === 'Pendiente') {
-    return 'bg-amber-100 text-amber-800 border border-amber-300';
-  }
-  if (estado === 'En camino') {
-    return 'bg-blue-100 text-blue-800 border border-blue-300';
+function getStatusPillClass(rawEstado) {
+  const estado = normalizeOrderStatus(rawEstado);
+  if (estado === ESTADO_PAGADO_ENTREGAR) {
+    return 'bg-sky-100 text-sky-800 border border-sky-300';
   }
   return 'bg-emerald-100 text-emerald-800 border border-emerald-300';
 }
@@ -76,6 +82,7 @@ export default function CalendarioVentas() {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [markingId, setMarkingId] = useState(null);
 
   const fetchOrders = useCallback(async () => {
     if (!supabase) return;
@@ -129,7 +136,7 @@ export default function CalendarioVentas() {
 
   const viewMonthPrefix = `${viewYear}-${String(viewMonthIndex + 1).padStart(2, '0')}`;
 
-  // Agrupación por día YYYY-MM-DD
+  // Agrupación por día YYYY-MM-DD (todos los pedidos están pagados y suman al total)
   const ordersByDate = useMemo(() => {
     const map = {};
     orders.forEach((order) => {
@@ -138,60 +145,60 @@ export default function CalendarioVentas() {
       if (!map[key]) {
         map[key] = {
           all: [],
+          totalDia: 0,
           deliveredCount: 0,
-          deliveredTotal: 0,
-          pendingCount: 0,
+          toDeliverCount: 0,
         };
       }
+      const normalizedStatus = normalizeOrderStatus(order.estado);
+      const amount = Math.round(Number(order.total) || 0);
       map[key].all.push(order);
-      if (order.estado === 'Entregado') {
+      map[key].totalDia += amount;
+      if (normalizedStatus === ESTADO_ENTREGADO) {
         map[key].deliveredCount += 1;
-        map[key].deliveredTotal += Math.round(Number(order.total) || 0);
       } else {
-        map[key].pendingCount += 1;
+        map[key].toDeliverCount += 1;
       }
     });
     return map;
   }, [orders]);
 
-  // Métricas de las tarjetas superiores
+  // Métricas de las tarjetas superiores (100% de los pedidos cuentan como ventas)
   const metrics = useMemo(() => {
     let ventasHoy = 0;
-    let entregadosHoy = 0;
+    let pedidosHoy = 0;
     let ventasMes = 0;
     let pedidosMes = 0;
-    let pendientesTotal = 0;
-    let pendientesProximas = 0;
+    let pendientesEntrega = 0;
+    let proximasDesdeHoy = 0;
 
     orders.forEach((order) => {
       const total = Math.round(Number(order.total) || 0);
-      const isDelivered = order.estado === 'Entregado';
+      const normalizedStatus = normalizeOrderStatus(order.estado);
 
-      if (order.fecha === todayISO && isDelivered) {
+      if (order.fecha === todayISO) {
         ventasHoy += total;
-        entregadosHoy += 1;
+        pedidosHoy += 1;
       }
       if (String(order.fecha || '').startsWith(viewMonthPrefix)) {
         pedidosMes += 1;
-        if (isDelivered) {
-          ventasMes += total;
-        }
+        ventasMes += total;
       }
-      if (!isDelivered) {
-        pendientesTotal += 1;
+      if (normalizedStatus === ESTADO_PAGADO_ENTREGAR) {
+        pendientesEntrega += 1;
         if (order.fecha >= todayISO) {
-          pendientesProximas += 1;
+          proximasDesdeHoy += 1;
         }
       }
     });
 
     return {
       ventasHoy,
-      entregadosHoy,
+      pedidosHoy,
       ventasMes,
       pedidosMes,
-      pendientesTotal,
-      pendientesProximas,
+      pendientesEntrega,
+      proximasDesdeHoy,
     };
   }, [orders, todayISO, viewMonthPrefix]);
 
@@ -200,13 +207,13 @@ export default function CalendarioVentas() {
     [viewYear, viewMonthIndex]
   );
 
-  // Detalle del día seleccionado
+  // Detalle del día seleccionado: priorizar "Pagado (A entregar)" arriba
   const selectedDayDetails = useMemo(() => {
     const dayData = ordersByDate[selectedISO] || {
       all: [],
+      totalDia: 0,
       deliveredCount: 0,
-      deliveredTotal: 0,
-      pendingCount: 0,
+      toDeliverCount: 0,
     };
     const byPayment = {
       Efectivo: 0,
@@ -214,18 +221,45 @@ export default function CalendarioVentas() {
       SiPago: 0,
     };
     dayData.all.forEach((o) => {
-      if (
-        o.estado === 'Entregado' &&
-        Object.prototype.hasOwnProperty.call(byPayment, o.medio_pago)
-      ) {
+      if (Object.prototype.hasOwnProperty.call(byPayment, o.medio_pago)) {
         byPayment[o.medio_pago] += Math.round(Number(o.total) || 0);
       }
     });
+
+    const sortedOrders = [...dayData.all].sort((a, b) => {
+      const statusA = normalizeOrderStatus(a.estado) === ESTADO_PAGADO_ENTREGAR ? 0 : 1;
+      const statusB = normalizeOrderStatus(b.estado) === ESTADO_PAGADO_ENTREGAR ? 0 : 1;
+      return statusA - statusB;
+    });
+
     return {
       ...dayData,
+      all: sortedOrders,
       byPayment,
     };
   }, [ordersByDate, selectedISO]);
+
+  async function handleMarkDelivered(order) {
+    if (!supabase || !order?.id) return;
+    setMarkingId(order.id);
+    setErrorMsg('');
+    try {
+      const { error } = await supabase
+        .from('pedidos')
+        .update({ estado: ESTADO_ENTREGADO })
+        .eq('id', order.id);
+      if (error) throw error;
+
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, estado: ESTADO_ENTREGADO } : o))
+      );
+    } catch (err) {
+      console.error('Error al marcar como entregado:', err);
+      setErrorMsg('No se pudo actualizar el estado del pedido.');
+    } finally {
+      setMarkingId(null);
+    }
+  }
 
   function handlePrevMonth() {
     if (viewMonthIndex === 0) {
@@ -283,7 +317,7 @@ export default function CalendarioVentas() {
             {formatARS(metrics.ventasHoy)}
           </div>
           <div className="text-xs text-slate-500">
-            {metrics.entregadosHoy} {metrics.entregadosHoy === 1 ? 'pedido entregado' : 'pedidos entregados'} hoy
+            {metrics.pedidosHoy} {metrics.pedidosHoy === 1 ? 'pedido vendido' : 'pedidos vendidos'} hoy
           </div>
         </div>
 
@@ -296,7 +330,7 @@ export default function CalendarioVentas() {
             {formatARS(metrics.ventasMes)}
           </div>
           <div className="text-xs text-slate-500">
-            {MONTH_NAMES[viewMonthIndex]} {viewYear} (entregados)
+            {MONTH_NAMES[viewMonthIndex]} {viewYear} (total cobrado)
           </div>
         </div>
 
@@ -315,14 +349,14 @@ export default function CalendarioVentas() {
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-2">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
-            <span>Próximas entregas</span>
-            <Clock className="w-5 h-5 text-amber-600" />
+            <span>Pagado (A entregar)</span>
+            <Clock className="w-5 h-5 text-sky-600" />
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-950 tabular-nums">
-            {metrics.pendientesTotal}
+            {metrics.pendientesEntrega}
           </div>
           <div className="text-xs text-slate-500">
-            {metrics.pendientesProximas} desde hoy en adelante
+            {metrics.proximasDesdeHoy} con fecha desde hoy en adelante
           </div>
         </div>
       </div>
@@ -370,11 +404,11 @@ export default function CalendarioVentas() {
           <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-              Entregados / Ventas del día
+              Entregado
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-              Entregas pendientes / en camino
+              <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
+              Pagado (A entregar)
             </span>
           </div>
 
@@ -435,20 +469,22 @@ export default function CalendarioVentas() {
 
                       {info ? (
                         <div className="space-y-1 w-full">
+                          {info.toDeliverCount > 0 && (
+                            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-100 text-sky-800 text-[10px] sm:text-[11px] font-bold truncate tabular-nums">
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-600 shrink-0" />
+                              <span className="hidden sm:inline">
+                                {info.toDeliverCount} a entregar
+                              </span>
+                              <span className="sm:hidden">{info.toDeliverCount}</span>
+                            </div>
+                          )}
                           {info.deliveredCount > 0 && (
                             <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] sm:text-[11px] font-bold truncate tabular-nums">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
                               <span className="hidden sm:inline">
-                                {info.deliveredCount} · {formatARS(info.deliveredTotal)}
+                                {info.deliveredCount} entreg.
                               </span>
                               <span className="sm:hidden">{info.deliveredCount}</span>
-                            </div>
-                          )}
-                          {info.pendingCount > 0 && (
-                            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] sm:text-[11px] font-bold truncate tabular-nums">
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-                              <span className="hidden sm:inline">{info.pendingCount} pend.</span>
-                              <span className="sm:hidden">{info.pendingCount}</span>
                             </div>
                           )}
                         </div>
@@ -474,9 +510,11 @@ export default function CalendarioVentas() {
               </h3>
             </div>
             <div className="text-right">
-              <div className="text-[11px] font-bold uppercase text-slate-500">Vendido ese día</div>
+              <div className="text-[11px] font-bold uppercase text-slate-500">
+                Total vendido ese día
+              </div>
               <div className="text-xl font-extrabold text-emerald-700 tabular-nums">
-                {formatARS(selectedDayDetails.deliveredTotal)}
+                {formatARS(selectedDayDetails.totalDia)}
               </div>
             </div>
           </div>
@@ -484,7 +522,7 @@ export default function CalendarioVentas() {
           {/* Desglose por medio de pago */}
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Desglose por medio de pago (entregados)
+              Desglose por medio de pago
             </div>
             <div className="grid grid-cols-3 gap-2 text-center">
               {['Efectivo', 'Transferencia', 'SiPago'].map((pm) => (
@@ -512,23 +550,29 @@ export default function CalendarioVentas() {
               <div className="space-y-2.5 max-h-[480px] overflow-y-auto pr-1">
                 {selectedDayDetails.all.map((order) => {
                   const obsText = String(order.observaciones ?? '').trim();
+                  const normalizedStatus = normalizeOrderStatus(order.estado);
+                  const isToDeliver = normalizedStatus === ESTADO_PAGADO_ENTREGAR;
                   return (
                     <div
                       key={order.id}
-                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2"
+                      className={`rounded-xl border p-3.5 space-y-2 ${
+                        isToDeliver
+                          ? 'border-sky-300 bg-sky-50/40'
+                          : 'border-slate-200 bg-white'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-extrabold text-slate-900 tabular-nums">
                               {order.codigo}
                             </span>
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${getStatusPillClass(
-                                order.estado
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusPillClass(
+                                normalizedStatus
                               )}`}
                             >
-                              {order.estado}
+                              {normalizedStatus}
                             </span>
                           </div>
                           <div className="text-sm font-bold text-slate-800 mt-0.5">
@@ -551,16 +595,29 @@ export default function CalendarioVentas() {
                       </div>
 
                       {obsText ? (
-                        <div className="rounded-lg bg-amber-50/70 border border-amber-200 px-2.5 py-1.5 text-xs text-slate-700 break-words">
-                          <strong className="text-slate-900">Obs:</strong> {obsText}
+                        <div className="rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-1.5 text-xs text-slate-800 break-words">
+                          <strong className="text-slate-950">Obs:</strong> {obsText}
                         </div>
                       ) : null}
 
-                      <div className="flex justify-end pt-1">
+                      <div className="flex flex-wrap justify-end gap-2 pt-1">
+                        {isToDeliver && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkDelivered(order)}
+                            disabled={markingId === order.id}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {markingId === order.id ? 'Guardando...' : 'Marcar entregado'}
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => navigate('/', { state: { editOrder: order } })}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           <span>Editar pedido</span>
